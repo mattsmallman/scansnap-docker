@@ -1,0 +1,66 @@
+# Based on symnexco/symnex-ci examples/claude-code-review.yml.
+#
+# Automated Claude review on every PR. It is read-only and posts GitHub comments only,
+# reviewing against the repo's REVIEW.md guidelines.
+#
+# This repo is on Matt's personal account, which can't use symnexco's self-hosted
+# runners. It runs on GitHub-hosted runners and reads CLAUDE_CODE_OAUTH_TOKEN from
+# a repository secret. Pull requests from forks don't receive the secret, so the
+# job runs only for branches in this repo. Dependabot PRs are skipped for the same
+# reason, and the action refuses bot-authored PRs anyway.
+
+name: Claude Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+jobs:
+  claude-review:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      # Read-only review. The action grants Read, Glob, Grep, and git (read-only)
+      # by default, but NOT the gh CLI — so the prompt's gh commands must be
+      # allow-listed explicitly (see claude_args) or the review can neither read
+      # the PR via gh nor post its findings.
+      - name: Run Claude Code Review
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          trigger_phrase: ""
+          allowed_bots: "claude"
+          track_progress: true
+          # `gh pr diff/view/comment` are Bash calls and aren't in the action's
+          # default allow-list; without this the review can't read the PR via gh
+          # or post its findings.
+          claude_args: '--max-turns 50 --allowedTools "Bash(gh pr:*)"'
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Steps:
+            1. Read REVIEW.md for the project review guidelines.
+            2. Run `gh pr diff ${{ github.event.pull_request.number }}` to get the full diff.
+            3. Run `gh pr view ${{ github.event.pull_request.number }}` to get the PR title and description.
+            4. Read any files you need full context on — don't rely solely on the diff.
+            5. Review the changes against the REVIEW.md guidelines, and for bugs, security issues, logic errors, and anything that looks incorrect or risky.
+            6. Post your review:
+               - Use `gh pr comment ${{ github.event.pull_request.number }} --body "..."` for top-level feedback grouped by concern.
+               - Use `mcp__github_inline_comment__create_inline_comment` (with `confirmed: true`) to flag specific lines.
+               - If everything looks good, say so briefly.
+               - Do not be verbose for trivial changes.
+
+            Only post GitHub comments — don't submit review text as messages.
