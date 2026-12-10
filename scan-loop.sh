@@ -25,6 +25,8 @@ PHOTO_SOURCE="${PHOTO_SOURCE:-ADF Duplex}"
 PHOTO_FORMAT="${PHOTO_FORMAT:-jpg}"
 PHOTO_QUALITY="${PHOTO_QUALITY:-95}"
 PHOTO_TIMEOUT="${PHOTO_TIMEOUT:-600}"
+# Trim scanner background from the sides of photos (photocrop.sh). 0 = off.
+PHOTO_CROP="${PHOTO_CROP:-1}"
 DOC_TIMEOUT="${DOC_TIMEOUT:-120}"
 # Safety net in document mode: a page whose paper area is at least this
 # percent mid-tones looks like a photo. Its untouched scan is kept in
@@ -36,6 +38,7 @@ MODE_API_PORT="${MODE_API_PORT:-8099}"
 
 . /usr/local/lib/scansnap/mode-lib.sh
 . /usr/local/lib/scansnap/immich-lib.sh
+. /usr/local/lib/scansnap/photocrop.sh
 
 hc() {
     [ -n "$HC_URL" ] || return 0
@@ -188,8 +191,10 @@ scan_documents() {
     fi
 }
 
-# Photos: no whitening, normalising, sharpening or despeckling. The driver
-# crops each print to its own edges; every side becomes its own file.
+# Photos: no whitening, normalising, sharpening or despeckling. The scanner
+# finds the top and bottom (--ald); photocrop.sh trims the sides, because the
+# driver's --swcrop leaves a band of background beside a print fed against one
+# side of the feeder. Every side becomes its own file.
 scan_photos() {
     SCAN_OUTPUT=$(timeout "$PHOTO_TIMEOUT" scanimage -d "$DEVICE" \
         --source "$PHOTO_SOURCE" \
@@ -199,7 +204,6 @@ scan_photos() {
         --page-height 876 \
         --ald=yes \
         --swdeskew=yes \
-        --swcrop=yes \
         --format=tiff \
         --batch="$WORKDIR/page-%04d.tiff" \
         --batch-count=-1 2>&1)
@@ -219,6 +223,35 @@ scan_photos() {
     local ext="$PHOTO_FORMAT"
     [ "$ext" = "jpeg" ] && ext=jpg
 
+    # Trim the background from the sides. Both sides of a print are scanned at
+    # full width, so the back is the front mirrored: a back that can't be
+    # measured on its own (a blank card), or measures differently, takes the
+    # front's box.
+    local front_box="" box W
+    for f in "$WORKDIR"/page-*.tiff; do
+        i=$((i + 1))
+        box=""
+        if [ "$PHOTO_CROP" = "1" ]; then
+            W=$(identify -format '%w' "$f" 2>/dev/null)
+            if [ "$duplex" -eq 0 ] || [ $((i % 2)) -eq 1 ]; then
+                box=$(photo_box "$f"); front_box=$box
+            elif [ -n "$front_box" ]; then
+                box=$(photo_box "$f")
+                local fw=${front_box%%x*} bw=${box%%x*}
+                if [ -z "$box" ] || [ $(( (bw - fw) * 100 / fw )) -gt 5 ] || [ $(( (fw - bw) * 100 / fw )) -gt 5 ]; then
+                    box=$(mirror_box "$front_box" "$W")
+                fi
+            fi
+            if [ -n "$box" ]; then
+                convert "$f" -crop "$box" +repage "$f" || echo "[$TIMESTAMP] crop failed for page $i, kept whole"
+                echo "[$TIMESTAMP] page $i cropped to $box"
+            else
+                echo "[$TIMESTAMP] page $i not cropped (no background found)"
+            fi
+        fi
+    done
+
+    i=0
     for f in "$WORKDIR"/page-*.tiff; do
         i=$((i + 1))
         if [ "$duplex" -eq 1 ]; then
