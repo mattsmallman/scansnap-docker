@@ -6,6 +6,13 @@ services:
     volumes:
       - /dev/bus/usb:/dev/bus/usb
       - ${CONSUME_PATH:-./consume}:/output
+      - ${PHOTO_PATH:-./photos}:/photos
+      # Holds the mode file ("document" or "photo").
+      - ${CONFIG_PATH:-./config}:/config
+    # Mode API for Home Assistant. Loopback by default, which suits Home
+    # Assistant on host networking; set MODE_API_BIND to reach it from elsewhere.
+    ports:
+      - "${MODE_API_BIND:-127.0.0.1}:${MODE_API_HOST_PORT:-8099}:8099"
     device_cgroup_rules:
       - 'c 189:* rmw'
     environment:
@@ -14,6 +21,20 @@ services:
       - SOURCE=${SOURCE:-ADF Duplex}
       - POLL_INTERVAL=${POLL_INTERVAL:-0.5}
       - DEBOUNCE=${DEBOUNCE:-3}
+      - PHOTO_RESOLUTION=${PHOTO_RESOLUTION:-600}
+      - PHOTO_SOURCE=${PHOTO_SOURCE:-ADF Duplex}
+      - PHOTO_FORMAT=${PHOTO_FORMAT:-jpg}
+      - PHOTO_QUALITY=${PHOTO_QUALITY:-95}
+      - PHOTO_TIMEOUT=${PHOTO_TIMEOUT:-600}
+      - PHOTO_MODE_RESET=${PHOTO_MODE_RESET:-7200}
+      # Immich: photos are uploaded and removed from PHOTO_PATH once it has them.
+      # Empty URL or key: photos stay in PHOTO_PATH.
+      - IMMICH_URL=${IMMICH_URL:-}
+      - IMMICH_API_KEY=${IMMICH_API_KEY:-}
+      - IMMICH_ALBUM_ID=${IMMICH_ALBUM_ID:-}
+      # Document mode safety net: photo-like pages kept untouched, HA told.
+      - PHOTO_DETECT=${PHOTO_DETECT:-30}
+      - HA_WEBHOOK_URL=${HA_WEBHOOK_URL:-}
       # Heartbeat URL, set outside the repo (it's public): empty means no pings.
       - HC_URL=${HC_URL:-}
     # The scan loop touches /tmp/scanner-ok on every pass, scanner on or in standby.
