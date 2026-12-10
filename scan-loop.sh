@@ -30,6 +30,7 @@ DOC_TIMEOUT="${DOC_TIMEOUT:-120}"
 MODE_API_PORT="${MODE_API_PORT:-8099}"
 
 . /usr/local/lib/scansnap/mode-lib.sh
+. /usr/local/lib/scansnap/immich-lib.sh
 
 hc() {
     [ -n "$HC_URL" ] || return 0
@@ -40,6 +41,11 @@ echo "ScanSnap button scanner starting..."
 echo "Documents: $OUTPUT_DIR | Resolution: $RESOLUTION | Mode: $MODE | Source: $SOURCE"
 echo "Photos: $PHOTO_DIR | Resolution: $PHOTO_RESOLUTION | Source: $PHOTO_SOURCE | Format: $PHOTO_FORMAT"
 echo "Scan mode now: $(get_mode) (file $MODE_FILE)"
+if immich_enabled; then
+    echo "Photos go to Immich at $IMMICH_URL; files wait in $PHOTO_DIR until it has them"
+else
+    echo "Immich not configured: photos stay in $PHOTO_DIR"
+fi
 
 if [ "$MODE_API_PORT" != "0" ]; then
     # Restart socat if it ever exits; one mode-api.sh per connection.
@@ -57,6 +63,11 @@ alive() {
     touch "$ALIVE_FILE"
     local now
     now=$(date +%s)
+    # Retry photos Immich didn't take earlier.
+    if immich_enabled && [ $((now - LAST_UPLOAD_TRY)) -ge "$IMMICH_RETRY" ] \
+            && ls "$PHOTO_DIR"/photo-* >/dev/null 2>&1; then
+        upload_pending >/dev/null
+    fi
     if [ $((now - LAST_PING)) -ge "$HC_EVERY" ]; then
         hc "" "$1"
         LAST_PING=$now
@@ -188,6 +199,15 @@ scan_photos() {
     if [ "$failed" -gt 0 ]; then
         echo "[$TIMESTAMP] ERROR: $failed photo images failed to save"
         hc "/fail" "$failed photo images failed to save"
+    fi
+
+    if immich_enabled; then
+        local waiting
+        waiting=$(upload_pending)
+        if [ "$waiting" -gt 0 ]; then
+            echo "[$TIMESTAMP] $waiting photo files waiting for Immich, retrying every ${IMMICH_RETRY}s"
+            hc "/fail" "$waiting photo files could not be uploaded to Immich"
+        fi
     fi
 }
 

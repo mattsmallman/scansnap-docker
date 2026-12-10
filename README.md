@@ -6,7 +6,7 @@ It has two modes, read from a mode file on every button press.
 | Mode | What it does | Where it goes |
 |------|--------------|---------------|
 | `document` (default) | 300 dpi, cleaned up for reading (whitened, normalised, sharpened), all pages in one PDF | `CONSUME_PATH` (Paperless) |
-| `photo` | 600 dpi colour, cropped to the print by the scanner driver, no other processing, one file per side | `PHOTO_PATH` |
+| `photo` | 600 dpi colour, cropped to the print by the scanner driver, no other processing, one file per side | Immich (queued in `PHOTO_PATH`) |
 
 In photo mode with `PHOTO_SOURCE=ADF Duplex`, each print gives two files,
 `photo-<time>-01-front.jpg` and `photo-<time>-01-back.jpg`, so writing on the
@@ -15,6 +15,28 @@ back stays with the picture. Use `ADF Front` to skip the backs.
 Photo mode turns itself back to document mode after `PHOTO_MODE_RESET`
 seconds (default two hours), so a forgotten toggle doesn't send the next letter
 to the photo library.
+
+## Photos into Immich
+
+With `IMMICH_URL` and `IMMICH_API_KEY` set, photos are handed to Immich the
+way Paperless takes documents: each file is uploaded, then deleted from
+`PHOTO_PATH` once Immich has it. Immich keeps the original file.
+
+- The front and back of each print become an Immich **stack**: the front shows
+  in the timeline, with the back underneath it.
+- `IMMICH_ALBUM_ID` (optional) adds every scan to that album.
+- If Immich is down or refuses the key, files stay in `PHOTO_PATH`, the
+  heartbeat reports `/fail`, and the upload is retried every `IMMICH_RETRY`
+  seconds (default 300). Re-uploads are safe: Immich recognises a file it
+  already has.
+- The date Immich shows is the scan time. Correct old photos in Immich with
+  Edit date.
+
+Create the API key in Immich (Account settings → API keys) with the
+`asset.upload` and `stack.create` permissions, plus `albumAsset.create` when
+using an album. Keep it out of this repository.
+
+Without Immich settings, photos stay in `PHOTO_PATH` for you to collect.
 
 ## Switching mode
 

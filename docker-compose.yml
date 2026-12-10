@@ -27,6 +27,11 @@ services:
       - PHOTO_QUALITY=${PHOTO_QUALITY:-95}
       - PHOTO_TIMEOUT=${PHOTO_TIMEOUT:-600}
       - PHOTO_MODE_RESET=${PHOTO_MODE_RESET:-7200}
+      # Immich: photos are uploaded and removed from PHOTO_PATH once it has them.
+      # Empty URL or key: photos stay in PHOTO_PATH.
+      - IMMICH_URL=${IMMICH_URL:-}
+      - IMMICH_API_KEY=${IMMICH_API_KEY:-}
+      - IMMICH_ALBUM_ID=${IMMICH_ALBUM_ID:-}
       # Heartbeat URL, set outside the repo (it's public): empty means no pings.
       - HC_URL=${HC_URL:-}
     # The scan loop touches /tmp/scanner-ok on every pass, scanner on or in standby.
