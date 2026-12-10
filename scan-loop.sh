@@ -18,13 +18,38 @@ LOST_AFTER="${LOST_AFTER:-60}"
 # Touched on every pass of the loop; the Docker healthcheck reads its age.
 ALIVE_FILE=/tmp/scanner-ok
 
+# Photo mode: chosen per button press from the mode file (see mode-lib.sh).
+PHOTO_DIR="${PHOTO_DIR:-/photos}"
+PHOTO_RESOLUTION="${PHOTO_RESOLUTION:-600}"
+PHOTO_SOURCE="${PHOTO_SOURCE:-ADF Duplex}"
+PHOTO_FORMAT="${PHOTO_FORMAT:-jpg}"
+PHOTO_QUALITY="${PHOTO_QUALITY:-95}"
+PHOTO_TIMEOUT="${PHOTO_TIMEOUT:-600}"
+DOC_TIMEOUT="${DOC_TIMEOUT:-120}"
+# Port for the mode API inside the container; 0 turns it off.
+MODE_API_PORT="${MODE_API_PORT:-8099}"
+
+. /usr/local/lib/scansnap/mode-lib.sh
+
 hc() {
     [ -n "$HC_URL" ] || return 0
     curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "${2:-}" "$HC_URL$1" || echo "heartbeat ping failed"
 }
 
 echo "ScanSnap button scanner starting..."
-echo "Output: $OUTPUT_DIR | Resolution: $RESOLUTION | Mode: $MODE | Source: $SOURCE"
+echo "Documents: $OUTPUT_DIR | Resolution: $RESOLUTION | Mode: $MODE | Source: $SOURCE"
+echo "Photos: $PHOTO_DIR | Resolution: $PHOTO_RESOLUTION | Source: $PHOTO_SOURCE | Format: $PHOTO_FORMAT"
+echo "Scan mode now: $(get_mode) (file $MODE_FILE)"
+
+if [ "$MODE_API_PORT" != "0" ]; then
+    # Restart socat if it ever exits; one mode-api.sh per connection.
+    ( while true; do
+        socat TCP-LISTEN:"$MODE_API_PORT",reuseaddr,fork EXEC:/usr/local/bin/mode-api.sh
+        echo "mode API exited, restarting"
+        sleep 2
+    done ) &
+    echo "Mode API listening on port $MODE_API_PORT"
+fi
 
 LAST_PING=0
 # Hourly heartbeat: the loop is alive, whatever the scanner is doing.
@@ -35,6 +60,134 @@ alive() {
     if [ $((now - LAST_PING)) -ge "$HC_EVERY" ]; then
         hc "" "$1"
         LAST_PING=$now
+    fi
+}
+
+# Report what the scanner's sensors say after a scan, and a timeout or error.
+check_scan() {
+    local exit_code=$1 timeout_s=$2
+    SENSORS=$(scanimage -d "$DEVICE" -A 2>/dev/null | grep -E '\[hardware\]' || true)
+    if echo "$SENSORS" | grep -q 'cover-open.*\[yes\]'; then
+        echo "[$TIMESTAMP] SENSOR: Cover open detected"
+    fi
+    if echo "$SENSORS" | grep -q 'omr-df.*\[yes\]'; then
+        echo "[$TIMESTAMP] SENSOR: Double feed detected"
+    fi
+    if echo "$SENSORS" | grep -q 'double-feed.*\[yes\]'; then
+        echo "[$TIMESTAMP] SENSOR: Double feed confirmed"
+    fi
+    ERROR_CODE=$(echo "$SENSORS" | grep 'error-code' | grep -oP '\[\K\d+(?=\])' || echo "0")
+    if [ "$ERROR_CODE" != "0" ]; then
+        echo "[$TIMESTAMP] SENSOR: Error code $ERROR_CODE"
+    fi
+    if [ "$exit_code" -eq 124 ]; then
+        echo "[$TIMESTAMP] TIMEOUT: scanimage killed after ${timeout_s}s (feeder hang?)"
+        hc "/fail" "scan timed out after ${timeout_s}s (feeder hang?)"
+    elif [ "$exit_code" -ne 0 ]; then
+        echo "[$TIMESTAMP] scanimage exited with code $exit_code"
+    fi
+}
+
+# Documents: clean up for reading and OCR, one PDF to Paperless.
+scan_documents() {
+    SCAN_OUTPUT=$(timeout "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
+        --source "$SOURCE" \
+        --resolution "$RESOLUTION" \
+        --mode "$MODE" \
+        --page-width 221 \
+        --page-height 876 \
+        --ald=yes \
+        --swdeskew=yes \
+        --swdespeck 2 \
+        --format=tiff \
+        --batch="$WORKDIR/page-%04d.tiff" \
+        --batch-count=-1 2>&1)
+    local scan_exit=$?
+    echo "$SCAN_OUTPUT"
+    check_scan "$scan_exit" "$DOC_TIMEOUT"
+
+    PAGE_COUNT=$(ls "$WORKDIR"/page-*.tiff 2>/dev/null | wc -l)
+    if [ "$PAGE_COUNT" -eq 0 ]; then
+        echo "[$TIMESTAMP] No pages scanned (empty ADF?)"
+        return
+    fi
+
+    OUTFILE="$OUTPUT_DIR/scan-$TIMESTAMP.pdf"
+    for f in "$WORKDIR"/page-*.tiff; do
+        # Trim scanner background, white balance, normalize, sharpen
+        convert "$f" -bordercolor "#c0d0c0" -fuzz 8% -trim +repage \
+            -white-threshold 88% -normalize -sharpen 0x1 "$f"
+    done
+
+    if convert "$WORKDIR"/page-*.tiff "$OUTFILE"; then
+        echo "[$TIMESTAMP] Saved $PAGE_COUNT pages to $OUTFILE"
+    else
+        echo "[$TIMESTAMP] ERROR: Failed to create PDF"
+        hc "/fail" "failed to create PDF for $PAGE_COUNT pages"
+    fi
+}
+
+# Photos: no whitening, normalising, sharpening or despeckling. The driver
+# crops each print to its own edges; every side becomes its own file.
+scan_photos() {
+    SCAN_OUTPUT=$(timeout "$PHOTO_TIMEOUT" scanimage -d "$DEVICE" \
+        --source "$PHOTO_SOURCE" \
+        --resolution "$PHOTO_RESOLUTION" \
+        --mode Color \
+        --page-width 221 \
+        --page-height 876 \
+        --ald=yes \
+        --swdeskew=yes \
+        --swcrop=yes \
+        --format=tiff \
+        --batch="$WORKDIR/page-%04d.tiff" \
+        --batch-count=-1 2>&1)
+    local scan_exit=$?
+    echo "$SCAN_OUTPUT"
+    check_scan "$scan_exit" "$PHOTO_TIMEOUT"
+
+    PAGE_COUNT=$(ls "$WORKDIR"/page-*.tiff 2>/dev/null | wc -l)
+    if [ "$PAGE_COUNT" -eq 0 ]; then
+        echo "[$TIMESTAMP] No photos scanned (empty ADF?)"
+        return
+    fi
+
+    mkdir -p "$PHOTO_DIR"
+    local duplex=0 i=0 saved=0 failed=0 name f
+    case "$PHOTO_SOURCE" in *[Dd]uplex*) duplex=1 ;; esac
+    local ext="$PHOTO_FORMAT"
+    [ "$ext" = "jpeg" ] && ext=jpg
+
+    for f in "$WORKDIR"/page-*.tiff; do
+        i=$((i + 1))
+        if [ "$duplex" -eq 1 ]; then
+            # Duplex pages come front, back, front, back...
+            name=$(printf 'photo-%s-%02d-%s' "$TIMESTAMP" $(( (i + 1) / 2 )) \
+                "$([ $((i % 2)) -eq 1 ] && echo front || echo back)")
+        else
+            name=$(printf 'photo-%s-%02d' "$TIMESTAMP" "$i")
+        fi
+        # Write under a hidden name, then rename, so a library watching the
+        # folder never picks up a half-written file.
+        local tmp="$PHOTO_DIR/.$name.$ext.part"
+        local ok=1
+        if [ "$ext" = "tiff" ] || [ "$ext" = "tif" ]; then
+            convert "$f" -compress lzw "tiff:$tmp" || ok=0
+        else
+            convert "$f" -quality "$PHOTO_QUALITY" "jpg:$tmp" || ok=0
+        fi
+        if [ "$ok" -eq 1 ] && mv -f "$tmp" "$PHOTO_DIR/$name.$ext"; then
+            saved=$((saved + 1))
+        else
+            rm -f "$tmp"
+            failed=$((failed + 1))
+        fi
+    done
+
+    echo "[$TIMESTAMP] Saved $saved photo images to $PHOTO_DIR"
+    if [ "$failed" -gt 0 ]; then
+        echo "[$TIMESTAMP] ERROR: $failed photo images failed to save"
+        hc "/fail" "$failed photo images failed to save"
     fi
 }
 
@@ -70,68 +223,21 @@ while true; do
     if [ "$BUTTON" = "yes" ]; then
         TIMESTAMP=$(date +"%Y%m%d-%H%M%S")
         WORKDIR=$(mktemp -d)
-        echo "[$TIMESTAMP] Scan button pressed — scanning..."
+        SCAN_MODE=$(get_mode)
+        echo "[$TIMESTAMP] Scan button pressed — scanning ($SCAN_MODE mode)..."
 
-        # Scan all pages from ADF
-        SCAN_OUTPUT=$(timeout 120 scanimage -d "$DEVICE" \
-            --source "$SOURCE" \
-            --resolution "$RESOLUTION" \
-            --mode "$MODE" \
-            --page-width 221 \
-            --page-height 876 \
-            --ald=yes \
-            --swdeskew=yes \
-            --swdespeck 2 \
-            --format=tiff \
-            --batch="$WORKDIR/page-%04d.tiff" \
-            --batch-count=-1 2>&1)
-        SCAN_EXIT=$?
+        # Long photo scans outlast the healthcheck window; keep it fed.
+        ( while sleep 20; do touch "$ALIVE_FILE"; done ) &
+        FEEDER=$!
 
-        echo "$SCAN_OUTPUT"
-
-        # Check scanner sensors for error state
-        SENSORS=$(scanimage -d "$DEVICE" -A 2>/dev/null | grep -E '\[hardware\]' || true)
-        if echo "$SENSORS" | grep -q 'cover-open.*\[yes\]'; then
-            echo "[$TIMESTAMP] SENSOR: Cover open detected"
-        fi
-        if echo "$SENSORS" | grep -q 'omr-df.*\[yes\]'; then
-            echo "[$TIMESTAMP] SENSOR: Double feed detected"
-        fi
-        if echo "$SENSORS" | grep -q 'double-feed.*\[yes\]'; then
-            echo "[$TIMESTAMP] SENSOR: Double feed confirmed"
-        fi
-        ERROR_CODE=$(echo "$SENSORS" | grep 'error-code' | grep -oP '\[\K\d+(?=\])' || echo "0")
-        if [ "$ERROR_CODE" != "0" ]; then
-            echo "[$TIMESTAMP] SENSOR: Error code $ERROR_CODE"
-        fi
-        if [ "$SCAN_EXIT" -eq 124 ]; then
-            echo "[$TIMESTAMP] TIMEOUT: scanimage killed after 120s (feeder hang?)"
-            hc "/fail" "scan timed out after 120s (feeder hang?)"
-        elif [ "$SCAN_EXIT" -ne 0 ]; then
-            echo "[$TIMESTAMP] scanimage exited with code $SCAN_EXIT"
-        fi
-
-        # Count pages
-        PAGE_COUNT=$(ls "$WORKDIR"/page-*.tiff 2>/dev/null | wc -l)
-
-        if [ "$PAGE_COUNT" -gt 0 ]; then
-            OUTFILE="$OUTPUT_DIR/scan-$TIMESTAMP.pdf"
-            # Post-process each page
-            for f in "$WORKDIR"/page-*.tiff; do
-                # Trim scanner background, white balance, normalize, sharpen
-                convert "$f" -bordercolor "#c0d0c0" -fuzz 8% -trim +repage \
-                    -white-threshold 88% -normalize -sharpen 0x1 "$f"
-            done
-
-            if convert "$WORKDIR"/page-*.tiff "$OUTFILE"; then
-                echo "[$TIMESTAMP] Saved $PAGE_COUNT pages to $OUTFILE"
-            else
-                echo "[$TIMESTAMP] ERROR: Failed to create PDF"
-                hc "/fail" "failed to create PDF for $PAGE_COUNT pages"
-            fi
+        if [ "$SCAN_MODE" = "photo" ]; then
+            scan_photos
         else
-            echo "[$TIMESTAMP] No pages scanned (empty ADF?)"
+            scan_documents
         fi
+
+        kill "$FEEDER" 2>/dev/null
+        wait "$FEEDER" 2>/dev/null
 
         rm -rf "$WORKDIR"
         # The scan held up polling; the scanner was answering throughout.
