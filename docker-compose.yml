@@ -32,6 +32,9 @@ services:
       - IMMICH_URL=${IMMICH_URL:-}
       - IMMICH_API_KEY=${IMMICH_API_KEY:-}
       - IMMICH_ALBUM_ID=${IMMICH_ALBUM_ID:-}
+      # Document mode safety net: photo-like pages kept untouched, HA told.
+      - PHOTO_DETECT=${PHOTO_DETECT:-30}
+      - HA_WEBHOOK_URL=${HA_WEBHOOK_URL:-}
       # Heartbeat URL, set outside the repo (it's public): empty means no pings.
       - HC_URL=${HC_URL:-}
     # The scan loop touches /tmp/scanner-ok on every pass, scanner on or in standby.

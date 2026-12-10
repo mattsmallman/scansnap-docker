@@ -26,6 +26,11 @@ PHOTO_FORMAT="${PHOTO_FORMAT:-jpg}"
 PHOTO_QUALITY="${PHOTO_QUALITY:-95}"
 PHOTO_TIMEOUT="${PHOTO_TIMEOUT:-600}"
 DOC_TIMEOUT="${DOC_TIMEOUT:-120}"
+# Safety net in document mode: a page whose paper area is at least this
+# percent mid-tones looks like a photo. Its untouched scan is kept in
+# PHOTO_DIR/review and HA_WEBHOOK_URL (if set) is told. 0 turns it off.
+PHOTO_DETECT="${PHOTO_DETECT:-30}"
+HA_WEBHOOK_URL="${HA_WEBHOOK_URL:-}"
 # Port for the mode API inside the container; 0 turns it off.
 MODE_API_PORT="${MODE_API_PORT:-8099}"
 
@@ -99,6 +104,29 @@ check_scan() {
     fi
 }
 
+# Percent of a page's paper area in mid-tones (15-80% brightness), leaving out
+# the scanner's green-grey background. Letters score low: white paper, thin
+# ink. Photos score high. Worked out on a small copy, so it is quick.
+photo_score() {
+    local t
+    t=$(mktemp --suffix=.png)
+    convert "$1" -sample 400x -fuzz 8% -fill "#ff00ff" -opaque "#c0d0c0" "$t" || { rm -f "$t"; echo 0; return; }
+    local paper mid
+    paper=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:1' -format '%[fx:mean]' info:)
+    mid=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:((intensity>0.15&&intensity<0.80)?1:0)' -format '%[fx:mean]' info:)
+    rm -f "$t"
+    awk -v p="$paper" -v m="$mid" 'BEGIN { if (p < 0.05) print 0; else printf "%d\n", 100 * m / p }'
+}
+
+# Tell Home Assistant (webhook trigger) that a document scan looked like photos.
+notify_photo_suspect() {
+    [ -n "$HA_WEBHOOK_URL" ] || return 0
+    curl -fsS -m 10 -o /dev/null -X POST "$HA_WEBHOOK_URL" -H "Content-Type: application/json" \
+        --data-raw "$(jq -nc --arg scan "$1" --arg pages "$2" --argjson score "$3" \
+            '{event: "looks_like_photo", scan: $scan, pages: $pages, score: $score}')" \
+        || echo "[$TIMESTAMP] Home Assistant webhook failed"
+}
+
 # Documents: clean up for reading and OCR, one PDF to Paperless.
 scan_documents() {
     SCAN_OUTPUT=$(timeout "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
@@ -124,6 +152,28 @@ scan_documents() {
     fi
 
     OUTFILE="$OUTPUT_DIR/scan-$TIMESTAMP.pdf"
+
+    # Safety net: keep an untouched copy of any page that looks like a photo,
+    # before the clean-up below whitens it for good.
+    if [ "$PHOTO_DETECT" -gt 0 ]; then
+        local suspects="" best=0 score n f
+        for f in "$WORKDIR"/page-*.tiff; do
+            n=$(basename "$f" .tiff); n=$((10#${n#page-}))
+            score=$(photo_score "$f")
+            echo "[$TIMESTAMP] page $n photo score $score"
+            if [ "$score" -ge "$PHOTO_DETECT" ]; then
+                mkdir -p "$PHOTO_DIR/review"
+                convert "$f" -quality 95 "$PHOTO_DIR/review/check-$TIMESTAMP-p$(printf %02d "$n").jpg"
+                suspects="${suspects:+$suspects,}$n"
+                [ "$score" -gt "$best" ] && best=$score
+            fi
+        done
+        if [ -n "$suspects" ]; then
+            echo "[$TIMESTAMP] Pages $suspects look like photos: untouched copies in $PHOTO_DIR/review"
+            notify_photo_suspect "scan-$TIMESTAMP.pdf" "$suspects" "$best"
+        fi
+    fi
+
     for f in "$WORKDIR"/page-*.tiff; do
         # Trim scanner background, white balance, normalize, sharpen
         convert "$f" -bordercolor "#c0d0c0" -fuzz 8% -trim +repage \

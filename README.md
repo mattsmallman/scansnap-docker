@@ -38,6 +38,39 @@ using an album. Keep it out of this repository.
 
 Without Immich settings, photos stay in `PHOTO_PATH` for you to collect.
 
+## Safety net in document mode
+
+A photo scanned in document mode is whitened for good. So before the clean-up,
+each page gets a photo score: the percentage of its paper area in mid-tones,
+leaving out the scanner background. Letters score close to 0; photos 40 or
+more. Each page's score is in the log.
+
+When a page scores `PHOTO_DETECT` (default 30) or more, its untouched scan is
+saved as `PHOTO_PATH/review/check-<time>-p<page>.jpg` (not uploaded) and, if
+`HA_WEBHOOK_URL` is set, Home Assistant is told. The PDF still goes to
+Paperless. Switch to photo mode and rescan, then clear the review folder.
+
+A Home Assistant automation to pass it on:
+
+```yaml
+automation:
+  - alias: ScanSnap scanned a photo as a document
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret scansnap_webhook_id
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - action: notify.notify
+        data:
+          title: Scanned a photo as a document?
+          message: >-
+            Page {{ trigger.json.pages }} of {{ trigger.json.scan }} looks like a
+            photo (score {{ trigger.json.score }}). Switch on photo mode and rescan.
+```
+
+Set `HA_WEBHOOK_URL` to `http://<home-assistant>:8123/api/webhook/<id>`.
+
 ## Switching mode
 
 The mode lives in `CONFIG_PATH/mode`. Change it any of these ways:
