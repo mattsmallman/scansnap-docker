@@ -38,6 +38,7 @@ MODE_API_PORT="${MODE_API_PORT:-8099}"
 
 . /usr/local/lib/scansnap/mode-lib.sh
 . /usr/local/lib/scansnap/immich-lib.sh
+. /usr/local/lib/scansnap/inbox-lib.sh
 . /usr/local/lib/scansnap/photocrop.sh
 
 hc() {
@@ -54,6 +55,10 @@ if immich_enabled; then
 else
     echo "Immich not configured: photos stay in $PHOTO_DIR"
 fi
+if [ -n "$PHOTO_INBOX" ]; then
+    echo "Photos dropped in $PHOTO_INBOX are taken too"
+    [ -d "$PHOTO_INBOX" ] || echo "WARNING: $PHOTO_INBOX does not exist"
+fi
 
 if [ "$MODE_API_PORT" != "0" ]; then
     # Restart socat if it ever exits; one mode-api.sh per connection.
@@ -65,16 +70,34 @@ if [ "$MODE_API_PORT" != "0" ]; then
     echo "Mode API listening on port $MODE_API_PORT"
 fi
 
+# Run a command that may outlast the healthcheck window, keeping it fed.
+keep_alive() {
+    ( while sleep 20; do touch "$ALIVE_FILE"; done ) &
+    local feeder=$!
+    "$@"
+    kill "$feeder" 2>/dev/null
+    wait "$feeder" 2>/dev/null
+}
+
 LAST_PING=0
 # Hourly heartbeat: the loop is alive, whatever the scanner is doing.
 alive() {
     touch "$ALIVE_FILE"
     local now
     now=$(date +%s)
+    # Photos from another scanner: queue them, and upload them straight away.
+    take_inbox
+    if [ "$INBOX_TAKEN" -gt 0 ] && immich_enabled; then
+        keep_alive upload_pending >/dev/null
+        if ls "$PHOTO_DIR"/photo-* >/dev/null 2>&1; then
+            echo "Photos waiting for Immich, retrying every ${IMMICH_RETRY}s"
+            hc "/fail" "photos from the inbox could not be uploaded to Immich"
+        fi
+    fi
     # Retry photos Immich didn't take earlier.
     if immich_enabled && [ $((now - LAST_UPLOAD_TRY)) -ge "$IMMICH_RETRY" ] \
             && ls "$PHOTO_DIR"/photo-* >/dev/null 2>&1; then
-        upload_pending >/dev/null
+        keep_alive upload_pending >/dev/null
     fi
     if [ $((now - LAST_PING)) -ge "$HC_EVERY" ]; then
         hc "" "$1"

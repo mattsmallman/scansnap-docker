@@ -38,6 +38,25 @@ using an album. Keep it out of this repository.
 
 Without Immich settings, photos stay in `PHOTO_PATH` for you to collect.
 
+## Photos from another scanner
+
+A scanner that saves to a network folder, such as a ScanSnap iX1600 with a
+**Scan to Network Folder** profile, can use the same route into Immich. Set
+`PHOTO_INBOX` to a folder inside the container that the scanner's share writes
+to. `/photos/inbox` needs no extra mount: it is `PHOTO_PATH/inbox` on the host.
+
+- JPEG and TIFF files are taken once they have stopped changing for
+  `PHOTO_INBOX_SETTLE` seconds (default 15), queued in `PHOTO_PATH`, and
+  uploaded like any other photo. Anything else is left in the folder and logged.
+- They are not cropped or altered: the other scanner has done that.
+- Each file is its own photo. Fronts and backs are not stacked, because a
+  scanner that skips blank backs leaves no reliable way to pair them.
+- It works whether or not a USB scanner is attached. While photos upload, a
+  press of the USB scanner's button has to wait.
+
+This container does not provide the network share. Any SMB server that writes to
+the folder will do.
+
 ## Safety net in document mode
 
 A photo scanned in document mode is whitened for good. So before the clean-up,
