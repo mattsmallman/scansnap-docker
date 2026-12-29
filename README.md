@@ -8,6 +8,11 @@ It has two modes, read from a mode file on every button press.
 | `document` (default) | 300 dpi, cleaned up for reading (whitened, normalised, sharpened), all pages in one PDF | `CONSUME_PATH` (Paperless) |
 | `photo` | 600 dpi colour, cropped to the print by the scanner driver, no other processing, one file per side | Immich (queued in `PHOTO_PATH`) |
 
+Document pages are not straightened here. Set `PAPERLESS_OCR_DESKEW=true` in
+Paperless, which straightens them from their text. The driver's own
+`--swdeskew` is not used for documents because it can turn a straight page and
+cut part of it off.
+
 In photo mode with `PHOTO_SOURCE=ADF Duplex`, each print gives two files,
 `photo-<time>-01-front.jpg` and `photo-<time>-01-back.jpg`, so writing on the
 back stays with the picture. Use `ADF Front` to skip the backs.

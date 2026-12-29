@@ -154,6 +154,9 @@ notify_photo_suspect() {
 }
 
 # Documents: clean up for reading and OCR, one PDF to Paperless.
+# Don't use the driver's --swdeskew here: it works from the paper's top edge, and
+# has turned a straight sheet by 13 degrees, losing part of the page. Paperless
+# straightens pages from their text instead (PAPERLESS_OCR_DESKEW).
 scan_documents() {
     SCAN_OUTPUT=$(timeout "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
         --source "$SOURCE" \
@@ -162,7 +165,6 @@ scan_documents() {
         --page-width 221 \
         --page-height 876 \
         --ald=yes \
-        --swdeskew=yes \
         --swdespeck 2 \
         --format=tiff \
         --batch="$WORKDIR/page-%04d.tiff" \
