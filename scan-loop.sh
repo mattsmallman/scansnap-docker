@@ -133,15 +133,25 @@ check_scan() {
 # Percent of a page's paper area in mid-tones (15-80% brightness), leaving out
 # the scanner's green-grey background. Letters score low: white paper, thin
 # ink. Photos score high. Worked out on a small copy, so it is quick.
+# Reads the pixels with awk: ImageMagick's -fx is slower, and Debian 13's build
+# prints a stray line on stdout that broke the sum.
 photo_score() {
-    local t
-    t=$(mktemp --suffix=.png)
-    convert "$1" -sample 400x -fuzz 8% -fill "#ff00ff" -opaque "#c0d0c0" "$t" || { rm -f "$t"; echo 0; return; }
-    local paper mid
-    paper=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:1' -format '%[fx:mean]' info:)
-    mid=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:((intensity>0.15&&intensity<0.80)?1:0)' -format '%[fx:mean]' info:)
-    rm -f "$t"
-    awk -v p="$paper" -v m="$mid" 'BEGIN { if (p < 0.05) print 0; else printf "%d\n", 100 * m / p }'
+    convert "$1" -sample 400x -colorspace sRGB -type TrueColor -depth 8 rgb:- |
+        od -An -v -tu1 -w3 | awk '
+        NF != 3 { next }
+        {
+            total++
+            r = $1 - 192; g = $2 - 208; b = $3 - 192    # from #c0d0c0
+            if (r*r + g*g + b*b <= 1248) next           # within 8%: background
+            paper++
+            light = (0.2126 * $1 + 0.7152 * $2 + 0.0722 * $3) / 255
+            if (light > 0.15 && light < 0.80) mid++
+        }
+        END {
+            if (!total) exit 1
+            if (paper < 0.05 * total) print 0
+            else printf "%d\n", 100 * mid / paper
+        }' || { echo "photo check could not read $1" >&2; echo 0; }
 }
 
 # Tell Home Assistant (webhook trigger) that a document scan looked like photos.
