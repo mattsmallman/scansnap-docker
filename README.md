@@ -13,6 +13,12 @@ Paperless, which straightens them from their text. The driver's own
 `--swdeskew` is not used for documents because it can turn a straight page and
 cut part of it off.
 
+A document can be as long as you like. A scan is only stopped when no new page
+has arrived for `DOC_TIMEOUT` seconds (default 120; `PHOTO_TIMEOUT`, default 600, for photos).
+The PDF is delivered only when every page is in it. If it can't be made, the
+untouched pages are kept in `PHOTO_PATH/failed/scan-<time>/` and the heartbeat
+reports `/fail`.
+
 In photo mode with `PHOTO_SOURCE=ADF Duplex`, each print gives two files,
 `photo-<time>-01-front.jpg` and `photo-<time>-01-back.jpg`, so writing on the
 back stays with the picture. Use `ADF Front` to skip the backs.

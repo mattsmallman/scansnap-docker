@@ -24,6 +24,8 @@ PHOTO_RESOLUTION="${PHOTO_RESOLUTION:-600}"
 PHOTO_SOURCE="${PHOTO_SOURCE:-ADF Duplex}"
 PHOTO_FORMAT="${PHOTO_FORMAT:-jpg}"
 PHOTO_QUALITY="${PHOTO_QUALITY:-95}"
+# Seconds without a new page before a scan is stopped (DOC_TIMEOUT for documents).
+# Not a limit on the whole scan, so a full feeder is fine.
 PHOTO_TIMEOUT="${PHOTO_TIMEOUT:-600}"
 # Trim scanner background from the sides of photos (photocrop.sh). 0 = off.
 PHOTO_CROP="${PHOTO_CROP:-1}"
@@ -37,6 +39,7 @@ HA_WEBHOOK_URL="${HA_WEBHOOK_URL:-}"
 MODE_API_PORT="${MODE_API_PORT:-8099}"
 
 . /usr/local/lib/scansnap/mode-lib.sh
+. /usr/local/lib/scansnap/doc-lib.sh
 . /usr/local/lib/scansnap/immich-lib.sh
 . /usr/local/lib/scansnap/inbox-lib.sh
 . /usr/local/lib/scansnap/photocrop.sh
@@ -123,8 +126,8 @@ check_scan() {
         echo "[$TIMESTAMP] SENSOR: Error code $ERROR_CODE"
     fi
     if [ "$exit_code" -eq 124 ]; then
-        echo "[$TIMESTAMP] TIMEOUT: scanimage killed after ${timeout_s}s (feeder hang?)"
-        hc "/fail" "scan timed out after ${timeout_s}s (feeder hang?)"
+        echo "[$TIMESTAMP] TIMEOUT: scan stopped, no new page for ${timeout_s}s (feeder hang?)"
+        hc "/fail" "scan stopped, no new page for ${timeout_s}s (feeder hang?)"
     elif [ "$exit_code" -ne 0 ]; then
         echo "[$TIMESTAMP] scanimage exited with code $exit_code"
     fi
@@ -168,7 +171,7 @@ notify_photo_suspect() {
 # has turned a straight sheet by 13 degrees, losing part of the page. Paperless
 # straightens pages from their text instead (PAPERLESS_OCR_DESKEW).
 scan_documents() {
-    SCAN_OUTPUT=$(timeout "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
+    run_scan "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
         --source "$SOURCE" \
         --resolution "$RESOLUTION" \
         --mode "$MODE" \
@@ -178,9 +181,8 @@ scan_documents() {
         --swdespeck 2 \
         --format=tiff \
         --batch="$WORKDIR/page-%04d.tiff" \
-        --batch-count=-1 2>&1)
+        --batch-count=-1
     local scan_exit=$?
-    echo "$SCAN_OUTPUT"
     check_scan "$scan_exit" "$DOC_TIMEOUT"
 
     PAGE_COUNT=$(ls "$WORKDIR"/page-*.tiff 2>/dev/null | wc -l)
@@ -212,16 +214,11 @@ scan_documents() {
         fi
     fi
 
-    for f in "$WORKDIR"/page-*.tiff; do
-        # Trim scanner background, white balance, normalize, sharpen
-        convert "$f" -bordercolor "#c0d0c0" -fuzz 8% -trim +repage \
-            -white-threshold 88% -normalize -sharpen 0x1 "$f"
-    done
-
-    if convert "$WORKDIR"/page-*.tiff "$OUTFILE"; then
+    if build_pdf "$OUTFILE"; then
         echo "[$TIMESTAMP] Saved $PAGE_COUNT pages to $OUTFILE"
     else
         echo "[$TIMESTAMP] ERROR: Failed to create PDF"
+        keep_pages "scan-$TIMESTAMP"
         hc "/fail" "failed to create PDF for $PAGE_COUNT pages"
     fi
 }
@@ -231,7 +228,7 @@ scan_documents() {
 # driver's --swcrop leaves a band of background beside a print fed against one
 # side of the feeder. Every side becomes its own file.
 scan_photos() {
-    SCAN_OUTPUT=$(timeout "$PHOTO_TIMEOUT" scanimage -d "$DEVICE" \
+    run_scan "$PHOTO_TIMEOUT" scanimage -d "$DEVICE" \
         --source "$PHOTO_SOURCE" \
         --resolution "$PHOTO_RESOLUTION" \
         --mode Color \
@@ -241,9 +238,8 @@ scan_photos() {
         --swdeskew=yes \
         --format=tiff \
         --batch="$WORKDIR/page-%04d.tiff" \
-        --batch-count=-1 2>&1)
+        --batch-count=-1
     local scan_exit=$?
-    echo "$SCAN_OUTPUT"
     check_scan "$scan_exit" "$PHOTO_TIMEOUT"
 
     PAGE_COUNT=$(ls "$WORKDIR"/page-*.tiff 2>/dev/null | wc -l)
@@ -361,6 +357,7 @@ while true; do
     if [ "$BUTTON" = "yes" ]; then
         TIMESTAMP=$(date +"%Y%m%d-%H%M%S")
         WORKDIR=$(mktemp -d)
+        KEEP_WORKDIR=0
         SCAN_MODE=$(get_mode)
         echo "[$TIMESTAMP] Scan button pressed — scanning ($SCAN_MODE mode)..."
 
@@ -377,7 +374,7 @@ while true; do
         kill "$FEEDER" 2>/dev/null
         wait "$FEEDER" 2>/dev/null
 
-        rm -rf "$WORKDIR"
+        [ "$KEEP_WORKDIR" -eq 1 ] || rm -rf "$WORKDIR"
         # The scan held up polling; the scanner was answering throughout.
         LAST_OK=$(date +%s)
         touch "$ALIVE_FILE"
