@@ -38,14 +38,14 @@ build_pdf() {
         page="${f%.tiff}.pdf"
         # Trim scanner background, white balance, normalize, sharpen
         if ! convert "$f" -bordercolor "#c0d0c0" -fuzz 8% -trim +repage \
-                -white-threshold 88% -normalize -sharpen 0x1 -alpha off -depth 8 "$page"; then
+                -white-threshold 88% -normalize -sharpen 0x1 -alpha off -depth 8 -compress zip "$page"; then
             echo "Could not process $(basename "$f")"
             return 1
         fi
         want=$((want + 1))
     done
     # Exit code 3 is "worked, with warnings"; the page count decides.
-    qpdf --empty --pages "$WORKDIR"/page-*.pdf -- "$part"
+    qpdf --stream-data=preserve --empty --pages "$WORKDIR"/page-*.pdf -- "$part"
     count=$(qpdf --show-npages "$part" 2>/dev/null)
     if [ "$count" != "$want" ]; then
         echo "The PDF has ${count:-no} pages, not $want"
