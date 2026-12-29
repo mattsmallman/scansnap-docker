@@ -32,6 +32,10 @@ services:
       - IMMICH_URL=${IMMICH_URL:-}
       - IMMICH_API_KEY=${IMMICH_API_KEY:-}
       - IMMICH_ALBUM_ID=${IMMICH_ALBUM_ID:-}
+      # Also take photos another scanner drops in this folder (a path inside the
+      # container, such as /photos/inbox). Empty: off.
+      - PHOTO_INBOX=${PHOTO_INBOX:-}
+      - PHOTO_INBOX_SETTLE=${PHOTO_INBOX_SETTLE:-15}
       # Document mode safety net: photo-like pages kept untouched, HA told.
       - PHOTO_DETECT=${PHOTO_DETECT:-30}
       - HA_WEBHOOK_URL=${HA_WEBHOOK_URL:-}

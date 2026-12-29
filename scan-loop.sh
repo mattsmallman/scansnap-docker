@@ -38,6 +38,7 @@ MODE_API_PORT="${MODE_API_PORT:-8099}"
 
 . /usr/local/lib/scansnap/mode-lib.sh
 . /usr/local/lib/scansnap/immich-lib.sh
+. /usr/local/lib/scansnap/inbox-lib.sh
 . /usr/local/lib/scansnap/photocrop.sh
 
 hc() {
@@ -54,6 +55,10 @@ if immich_enabled; then
 else
     echo "Immich not configured: photos stay in $PHOTO_DIR"
 fi
+if [ -n "$PHOTO_INBOX" ]; then
+    echo "Photos dropped in $PHOTO_INBOX are taken too"
+    [ -d "$PHOTO_INBOX" ] || echo "WARNING: $PHOTO_INBOX does not exist"
+fi
 
 if [ "$MODE_API_PORT" != "0" ]; then
     # Restart socat if it ever exits; one mode-api.sh per connection.
@@ -65,16 +70,34 @@ if [ "$MODE_API_PORT" != "0" ]; then
     echo "Mode API listening on port $MODE_API_PORT"
 fi
 
+# Run a command that may outlast the healthcheck window, keeping it fed.
+keep_alive() {
+    ( while sleep 20; do touch "$ALIVE_FILE"; done ) &
+    local feeder=$!
+    "$@"
+    kill "$feeder" 2>/dev/null
+    wait "$feeder" 2>/dev/null
+}
+
 LAST_PING=0
 # Hourly heartbeat: the loop is alive, whatever the scanner is doing.
 alive() {
     touch "$ALIVE_FILE"
     local now
     now=$(date +%s)
+    # Photos from another scanner: queue them, and upload them straight away.
+    take_inbox
+    if [ "$INBOX_TAKEN" -gt 0 ] && immich_enabled; then
+        keep_alive upload_pending >/dev/null
+        if ls "$PHOTO_DIR"/photo-* >/dev/null 2>&1; then
+            echo "Photos waiting for Immich, retrying every ${IMMICH_RETRY}s"
+            hc "/fail" "photos from the inbox could not be uploaded to Immich"
+        fi
+    fi
     # Retry photos Immich didn't take earlier.
     if immich_enabled && [ $((now - LAST_UPLOAD_TRY)) -ge "$IMMICH_RETRY" ] \
             && ls "$PHOTO_DIR"/photo-* >/dev/null 2>&1; then
-        upload_pending >/dev/null
+        keep_alive upload_pending >/dev/null
     fi
     if [ $((now - LAST_PING)) -ge "$HC_EVERY" ]; then
         hc "" "$1"
@@ -110,15 +133,25 @@ check_scan() {
 # Percent of a page's paper area in mid-tones (15-80% brightness), leaving out
 # the scanner's green-grey background. Letters score low: white paper, thin
 # ink. Photos score high. Worked out on a small copy, so it is quick.
+# Reads the pixels with awk: ImageMagick's -fx is slower, and Debian 13's build
+# prints a stray line on stdout that broke the sum.
 photo_score() {
-    local t
-    t=$(mktemp --suffix=.png)
-    convert "$1" -sample 400x -fuzz 8% -fill "#ff00ff" -opaque "#c0d0c0" "$t" || { rm -f "$t"; echo 0; return; }
-    local paper mid
-    paper=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:1' -format '%[fx:mean]' info:)
-    mid=$(convert "$t" -fx '(r>0.99&&g<0.01&&b>0.99)?0:((intensity>0.15&&intensity<0.80)?1:0)' -format '%[fx:mean]' info:)
-    rm -f "$t"
-    awk -v p="$paper" -v m="$mid" 'BEGIN { if (p < 0.05) print 0; else printf "%d\n", 100 * m / p }'
+    convert "$1" -sample 400x -colorspace sRGB -type TrueColor -depth 8 rgb:- |
+        od -An -v -tu1 -w3 | awk '
+        NF != 3 { next }
+        {
+            total++
+            r = $1 - 192; g = $2 - 208; b = $3 - 192    # from #c0d0c0
+            if (r*r + g*g + b*b <= 1248) next           # within 8%: background
+            paper++
+            light = (0.2126 * $1 + 0.7152 * $2 + 0.0722 * $3) / 255
+            if (light > 0.15 && light < 0.80) mid++
+        }
+        END {
+            if (!total) exit 1
+            if (paper < 0.05 * total) print 0
+            else printf "%d\n", 100 * mid / paper
+        }' || { echo "photo check could not read $1" >&2; echo 0; }
 }
 
 # Tell Home Assistant (webhook trigger) that a document scan looked like photos.
@@ -131,6 +164,9 @@ notify_photo_suspect() {
 }
 
 # Documents: clean up for reading and OCR, one PDF to Paperless.
+# Don't use the driver's --swdeskew here: it works from the paper's top edge, and
+# has turned a straight sheet by 13 degrees, losing part of the page. Paperless
+# straightens pages from their text instead (PAPERLESS_OCR_DESKEW).
 scan_documents() {
     SCAN_OUTPUT=$(timeout "$DOC_TIMEOUT" scanimage -d "$DEVICE" \
         --source "$SOURCE" \
@@ -139,7 +175,6 @@ scan_documents() {
         --page-width 221 \
         --page-height 876 \
         --ald=yes \
-        --swdeskew=yes \
         --swdespeck 2 \
         --format=tiff \
         --batch="$WORKDIR/page-%04d.tiff" \

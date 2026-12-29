@@ -8,6 +8,11 @@ It has two modes, read from a mode file on every button press.
 | `document` (default) | 300 dpi, cleaned up for reading (whitened, normalised, sharpened), all pages in one PDF | `CONSUME_PATH` (Paperless) |
 | `photo` | 600 dpi colour, cropped to the print by the scanner driver, no other processing, one file per side | Immich (queued in `PHOTO_PATH`) |
 
+Document pages are not straightened here. Set `PAPERLESS_OCR_DESKEW=true` in
+Paperless, which straightens them from their text. The driver's own
+`--swdeskew` is not used for documents because it can turn a straight page and
+cut part of it off.
+
 In photo mode with `PHOTO_SOURCE=ADF Duplex`, each print gives two files,
 `photo-<time>-01-front.jpg` and `photo-<time>-01-back.jpg`, so writing on the
 back stays with the picture. Use `ADF Front` to skip the backs.
@@ -37,6 +42,25 @@ Create the API key in Immich (Account settings → API keys) with the
 using an album. Keep it out of this repository.
 
 Without Immich settings, photos stay in `PHOTO_PATH` for you to collect.
+
+## Photos from another scanner
+
+A scanner that saves to a network folder, such as a ScanSnap iX1600 with a
+**Scan to Network Folder** profile, can use the same route into Immich. Set
+`PHOTO_INBOX` to a folder inside the container that the scanner's share writes
+to. `/photos/inbox` needs no extra mount: it is `PHOTO_PATH/inbox` on the host.
+
+- JPEG and TIFF files are taken once they have stopped changing for
+  `PHOTO_INBOX_SETTLE` seconds (default 15), queued in `PHOTO_PATH`, and
+  uploaded like any other photo. Anything else is left in the folder and logged.
+- They are not cropped or altered: the other scanner has done that.
+- Each file is its own photo. Fronts and backs are not stacked, because a
+  scanner that skips blank backs leaves no reliable way to pair them.
+- It works whether or not a USB scanner is attached. While photos upload, a
+  press of the USB scanner's button has to wait.
+
+This container does not provide the network share. Any SMB server that writes to
+the folder will do.
 
 ## Safety net in document mode
 
